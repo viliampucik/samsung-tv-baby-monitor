@@ -92,7 +92,7 @@
 	// ---- the start log ----
 	// How the app started: when the TV showed it, when the stream and the picture came. It stays in memory, and goes to a small file only if the start went wrong: a
 	// good start writes nothing to the TV's flash. Never the camera's address: it holds a token.
-	var LOG_FILE = 'start-log.txt', VERSION = '0.6.0', LATE_MS = 25000; // no picture for this long after the TV has shown the app: that is a fault too
+	var LOG_FILE = 'start-log.txt', VERSION = '0.6.1', LATE_MS = 25000; // no picture for this long after the TV has shown the app: that is a fault too
 	var faulty = false, pictured = false, away = false, shownAt = clock(); // pictured: there has been a picture since the app started. away: the TV is hiding the app or switching off
 	var notes = [], seen = {}, notesDue = false, wroteAt = -5000, writes = 0, earlier = null, lastSource = null, lastTrouble = '', appAt = clock(), appDate = String(new Date());
 	function jot(value) {
@@ -464,6 +464,9 @@
 	// These stay with the TV: volume, its menus, and the buttons on the TV itself. The other keys that the app does not use stay blocked, since a wrong
 	// press on Guide or a number at night could leave the camera.
 	var FOR_TV = ['KEY_VOL_UP', 'KEY_VOL_DOWN', 'KEY_MUTE', 'KEY_MENU', 'KEY_TOOLS', 'KEY_PANEL_VOL_UP', 'KEY_PANEL_VOL_DOWN', 'KEY_PANEL_CH_UP', 'KEY_PANEL_CH_DOWN', 'KEY_PANEL_SOURCE', 'KEY_PANEL_MENU', 'KEY_PANEL_ENTER'];
+	// An app that the TV starts at power-on gets fewer keys than one opened from Smart Hub. The TV then acts on these by itself: Info closed the app and opened it
+	// again. So the app asks for them.
+	var FOR_APP = ['KEY_INFO', 'KEY_GUIDE', 'KEY_CH_UP', 'KEY_CH_DOWN', 'KEY_CHLIST', 'KEY_PRECH', 'KEY_0', 'KEY_1', 'KEY_2', 'KEY_3', 'KEY_4', 'KEY_5', 'KEY_6', 'KEY_7', 'KEY_8', 'KEY_9'];
 	function isForTv(code) { return onTv && FOR_TV.some(function (name) { return code === K[name]; }); }
 	document.onkeydown = function (event) {
 		var usb = isUsb(event), name = usb ? usbName(event) : remoteName(event.keyCode), again, pause = clock() - downAt;
@@ -533,6 +536,7 @@
 	function giveKeys() { // The TV handles these keys, and shows its own volume bar. Samsung's guide: "How to use the Volume OSD provided by Samsung?"
 		if (closed) return;
 		try { plugin.SetBannerState(1); } catch (e) {}
+		FOR_APP.forEach(function (name) { if (K[name] !== undefined) try { plugin.registKey(K[name]); } catch (e) {} });
 		FOR_TV.forEach(function (name) { if (K[name] !== undefined) try { plugin.unregistKey(K[name]); } catch (e) {} });
 	}
 	video = document.createElement('video'); video.id = 'video'; video.width = 1920; video.height = 1080; $('place').appendChild(video);

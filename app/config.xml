@@ -9,7 +9,7 @@
 	<BigListIcon itemtype="string">icon/95x78.png</BigListIcon>
 	<category itemtype="string">lifestyle</category>
 	<autoUpdate itemtype="boolean">n</autoUpdate>
-	<ver itemtype="string">0.6.0</ver>
+	<ver itemtype="string">0.6.1</ver>
 	<mgrver itemtype="string"/>
 	<fullwidget itemtype="boolean">y</fullwidget>
 	<type itemtype="string">user</type>
