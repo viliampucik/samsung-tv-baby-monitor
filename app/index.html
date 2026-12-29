@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Baby Monitor</title>
+<script src="$MANAGER_WIDGET/Common/API/Widget.js"></script>
+<script src="$MANAGER_WIDGET/Common/API/Plugin.js"></script>
+<script src="$MANAGER_WIDGET/Common/API/TVKeyValue.js"></script>
+<style>
+/* The TV draws the video behind the page, so the page must stay see-through. */
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; color: #fff; font-family: sans-serif; }
+#video { position: absolute; z-index: 1; left: 0; top: 0; width: 1920px; height: 1080px; }
+#dim, #cover, #settings { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; display: none; }
+#dim { z-index: 2; background: rgba(0, 0, 0, 0.3); }
+#cover { z-index: 2; background: #0b0d0f; }
+#message { position: absolute; left: 210px; top: 405px; width: 1500px; text-align: center; font-size: 45px; line-height: 66px; }
+#panel, #edges { position: absolute; z-index: 3; display: none; }
+#edges { left: 0; top: 0; }
+#label { position: absolute; z-index: 4; left: 0; top: 84px; width: 1920px; text-align: center; display: none; }
+#label span { display: inline-block; padding: 15px 39px; border: 5px solid #ffb300; border-radius: 42px; background: rgba(15, 17, 20, 0.85); color: #ffb300; font-size: 35px; line-height: 45px; }
+#label.bad span { border-color: #ff5a4f; color: #ff8a80; }
+#label.tip span { border-color: transparent; color: #fff; }
+#help { position: absolute; z-index: 5; left: 345px; top: 93px; width: 1110px; padding: 33px 60px 27px; border-radius: 21px; background: rgba(15, 17, 20, 0.88); display: none; }
+#help table { width: 100%; border-collapse: collapse; }
+#help th { padding: 0 0 15px; border-bottom: 2px solid rgba(255, 255, 255, 0.25); text-align: left; font-size: 27px; font-weight: normal; color: #aaa; }
+#help td { padding: 11px 0; font-size: 33px; line-height: 42px; }
+#help i { display: inline-block; width: 27px; height: 27px; margin-right: 15px; border-radius: 14px; vertical-align: -3px; }
+#help p { margin: 15px 0 0; text-align: center; font-size: 27px; color: #aaa; }
+#settings { z-index: 6; background: #14181d; }
+#settings h1 { position: absolute; left: 90px; top: 36px; margin: 0; font-size: 45px; line-height: 57px; font-weight: normal; }
+/* break-all: every line is filled to its end, wherever the address can or cannot be divided */
+#address { position: absolute; left: 90px; top: 111px; width: 1740px; height: 264px; -webkit-box-sizing: border-box; box-sizing: border-box; margin: 0; padding: 15px 27px; border: 3px solid #46505b; border-radius: 12px; outline: none; background: #22282f; color: #fff; font: 39px/57px monospace; word-break: break-all; white-space: pre-wrap; resize: none; overflow: hidden; }
+#note { position: absolute; left: 90px; top: 393px; width: 1740px; height: 90px; font-size: 32px; line-height: 45px; color: #ffcc80; overflow: hidden; }
+#where { position: absolute; left: 90px; top: 486px; font-size: 27px; line-height: 39px; color: #bbb; }
+#address.on { border-color: #ff7a1a; }
+#keys { position: absolute; left: 90px; top: 546px; width: 1758px; }
+#keys div { height: 84px; }
+#keys span { display: inline-block; float: left; width: 99px; height: 69px; margin-right: 18px; line-height: 69px; text-align: center; border-radius: 12px; background: #2d343c; font-size: 35px; cursor: pointer; }
+#keys span.wide { width: 216px; }
+#keys span.button { width: 333px; }
+#keys span.on { background: #ff7a1a; color: #2b1200; }
+#hint { position: absolute; left: 90px; top: 990px; font-size: 27px; color: #bbb; }
+.tv { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; }
+#anchor { position: absolute; left: -149px; }
+</style>
+</head>
+<body>
+<!-- Samsung's Plugin.js looks for these two by id, and silently does nothing without them: volume and mute stay with the app, and the screen saver stays on. -->
+<object id="pluginObjectTVMW" class="tv" classid="clsid:SAMSUNG-INFOLINK-TVMW"></object>
+<object id="pluginObjectNNavi" class="tv" classid="clsid:SAMSUNG-INFOLINK-NNAVI"></object>
+<div id="place"></div>
+<div id="dim"></div>
+<div id="cover"><div id="message"></div></div>
+<canvas id="edges" width="1920" height="1080"></canvas>
+<canvas id="panel" width="1848" height="168"></canvas>
+<div id="label"><span></span></div>
+<div id="help"></div>
+<div id="settings"><h1>Camera address</h1><textarea id="address" spellcheck="false"></textarea><div id="note"></div><div id="where"></div><div id="keys"></div><div id="hint"></div></div>
+<a href="javascript:void(0);" id="anchor"></a>
+<script src="aac-tables.js"></script>
+<script src="aac-level.js"></script>
+<script src="camera.js"></script>
+<script src="thread.js"></script>
+<script src="player.js"></script>
+<script src="motor.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
