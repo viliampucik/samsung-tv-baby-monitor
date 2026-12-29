@@ -7,6 +7,9 @@
 	var FOLDER = 'BabyMonitor', SHOWN_FOLDER = '/mtd_down/common/BabyMonitor/', ADDRESS_FILE = 'camera.txt', SETTINGS_FILE = 'settings.txt';
 	var STALE_MS = 2500, BAD_MS = 60000;                    // no new picture for this long: say so; say why
 	var BEHIND_MS = 3500, NOT_BEHIND_MS = 3000;
+	var UNSEEN_MS = 15000;                                  // started hidden and never shown: begin anyway
+	var HIDDEN_MS = 5000;                                   // hidden by the TV for this long: stop the camera
+	var NOTHING_MS = 7000, SLOWLY_MS = 20000, QUICK = 3;    // video arrives for this long and nothing moves (normal are 2 to 4 s): a new player, after the third one more slowly
 	var TIP_MS = 5000, HELP_MS = 30000, CAMERA_MS = 10000, PEEK_MS = 3000;
 	var PLACES = ['bottom', 'bottom left', 'top left', 'top', 'top right', 'bottom right'], // clockwise, the way RIGHT goes
 		 LONG = [10, 30, 60], SHORT = [5, 10, 20]; // minutes
@@ -18,6 +21,9 @@
 	var heard = new Uint8Array(SECONDS), heardAt = [];      // the loudest level in each second, and which second that was
 	var mode = 'live', tip = '', tipUntil = 0, helpTimer = null, cameraTimer = null, peekUntil = 0, ends = {};
 	var settings = null;                                    // while the address screen is open
+	var arrivesAt = 0, tries = 0; // since when video arrives without a picture, and how many new players that has cost
+	var unseen = 0;                                         // since when the app waits to be shown for the first time
+	var asleep = false, hideTimer = null;                   // asleep: the TV has hidden the app, and the camera is stopped
 
 	function $(id) { return document.getElementById(id); }
 	function show(id, on, as) { var s = $(id).style, v = on ? as || 'block' : 'none'; if (s.display !== v) s.display = v; }
@@ -74,21 +80,61 @@
 	// ---- the video ----
 	function start() { // open the camera with the address in use
 		if (camera) camera.close();
-		camera = null; restartAt = 0;
-		if (closed) return;
-		camera = Thread.open(address, saved.line, { setup: function (list) { player.start(list); }, piece: function (kind, data) { player.piece(kind, data); }, level: hear, broken: start });
+		camera = null; restartAt = 0; arrivesAt = 0;
+		if (closed || asleep) return;
+		jot('camera opened');
+		camera = Thread.open(address, saved.line, { setup: function (list) { arrivesAt = clock(); jot('stream arrives, player starts. TV source ' + source()); player.start(list); }, piece: function (kind, data) { player.piece(kind, data); }, level: hear, broken: function () { jot('background thread stopped'); start(); } });
 	}
 	function restart() { // from the beginning, for example with a new address: the old picture must not stay
 		kept = false; startedAt = clock();
 		player.stop(); start(); tick();
+	}
+	// ---- the start log ----
+	// How the app started: when the TV showed it, when the stream and the picture came. It stays in memory, and goes to a small file only if the start went wrong: a
+	// good start writes nothing to the TV's flash. Never the camera's address: it holds a token.
+	var LOG_FILE = 'start-log.txt', VERSION = '0.6.0', LATE_MS = 25000; // no picture for this long after the TV has shown the app: that is a fault too
+	var faulty = false, pictured = false, away = false, shownAt = clock(); // pictured: there has been a picture since the app started. away: the TV is hiding the app or switching off
+	var notes = [], seen = {}, notesDue = false, wroteAt = -5000, writes = 0, earlier = null, lastSource = null, lastTrouble = '', appAt = clock(), appDate = String(new Date());
+	function jot(value) {
+		if (!onTv || notes.length >= 100) return;
+		notes.push(((clock() - appAt) / 1000).toFixed(1) + ' ' + String(value).replace(/https?:\S+/g, '(address)').replace(/token=\S+/g, '(token)'));
+		notesDue = true;
+	}
+	function videoSays(name) { seen[name] = (seen[name] || 0) + 1; if (!kept && seen[name] <= 3) jot('video says ' + name); }
+	function saveNotes(now) { // only after a fault, and then few writes. The three faulty starts before this one stay in the file
+		if (!onTv || !faulty || !notesDue || writes >= 8 || !now && clock() - wroteAt < 5000) return;
+		if (earlier === null) earlier = read(LOG_FILE).split(/^(?==== )/m).filter(function (one) { return /^===/.test(one); }).slice(-3).join('');
+		notesDue = false; wroteAt = clock(); writes++;
+		write(LOG_FILE, earlier + '=== start, version ' + VERSION + ", the TV's clock said " + appDate + '\n' + notes.join('\n') + '\n');
+	}
+	function source() { try { return $('pluginObjectTVMW').GetSource(); } catch (e) { return '?' + e.name; } } // 43: apps. 35: seen while live TV was on
+	function page() { return document.webkitVisibilityState || document.visibilityState || '?'; }
+	function playerState() {
+		var v = video, b = v.buffered, parts = [], i, n = camera ? camera.numbers() : { fps: 0, mbps: 0 }, s = player.source;
+		for (i = 0; b && i < b.length; i++) parts.push(b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2));
+		return 'TV source ' + source() + ', page ' + page() + ', video: ready ' + v.readyState + ' network ' + v.networkState + ' at ' + v.currentTime.toFixed(2) + (v.paused ? ' paused' : ' not paused') + (v.seeking ? ' seeking' : '') + ' error ' + (v.error ? v.error.code : 'none') +
+			' size ' + v.videoWidth + 'x' + v.videoHeight + ' buffered [' + parts.join(' ') + '], media ' + (s ? s.readyState : 'none') + ', player: ' + (player.open ? 'open' : 'not open') + (player.playing ? ' playing' : ' not playing') + ' pieces ' + player.pieces +
+			', stream ' + n.mbps.toFixed(1) + ' Mb/s ' + n.fps.toFixed(0) + ' fps';
+	}
+	function watchSource() { // until there is a picture
+		var now = source();
+		if (!pictured && !faulty && !badAddress() && clock() - shownAt > LATE_MS) { faulty = true; jot('LATE. ' + playerState()); }
+		if (now !== lastSource) { lastSource = now; jot('TV source ' + now); }
+		if (camera && camera.trouble !== lastTrouble) { lastTrouble = camera.trouble; jot('camera: ' + (lastTrouble || 'fine')); }
+	}
+	function again() { // video arrives, but no picture moves and the player reports no error: begin again with a new player
+		var began = startedAt;
+		tries++; faulty = true;
+		jot('STUCK. ' + playerState()); jot('new player, number ' + tries);
+		restart(); startedAt = began; // the message goes on saying what is wrong
 	}
 	function hear(level, when) {
 		var second = Math.floor(when / 1000), i = second % SECONDS;
 		if (second < 0) return;
 		if (heardAt[i] !== second) { heardAt[i] = second; heard[i] = Math.round(level); } else if (level > heard[i]) heard[i] = Math.round(level);
 	}
-	function moved() { movedAt = clock(); if (!kept || stale) { kept = true; tick(); } }
-	function failed() { kept = false; startedAt = clock(); if (camera) camera.close(); camera = null; restartAt = clock() + 1000; tick(); } // the TV's player gave up and holds no picture any more
+	function moved() { movedAt = clock(); arrivesAt = 0; if (!kept) { jot('PICTURE ' + (tries ? 'after ' + tries + (tries > 1 ? ' new players' : ' new player') : 'without help') + '. ' + playerState()); tries = 0; pictured = true; } if (!kept || stale) { kept = true; tick(); } }
+	function failed(why) { if (!pictured && !away) faulty = true; jot('the player gave up: ' + why + '. ' + playerState()); kept = false; arrivesAt = 0; startedAt = clock(); if (camera) camera.close(); camera = null; restartAt = clock() + 1000; tick(); } // the TV's player gave up and holds no picture any more
 
 	// ---- is it live? ----
 	function age(ms) { var s = Math.round(ms / 1000); return s < 120 ? s + ' s' : Math.floor(s / 60) + ' min'; }
@@ -96,8 +142,10 @@
 	function reason() { return (fileTrouble || Camera.TROUBLE[camera && camera.trouble || 'silent']).replace(/\.$/, ''); }
 	function tick(quick) { // quick: every second time the panel is not drawn again
 		var time = clock(), numbers, arrived, word, wait;
-		if (closed) return;
+		if (closed || asleep) return;
 		if (restartAt && time >= restartAt) start();
+		if (onTv && !kept && arrivesAt && time - arrivesAt > (tries > QUICK ? SLOWLY_MS : NOTHING_MS)) again();
+		if (onTv && quick !== true) { if (!kept) watchSource(); saveNotes(); }
 		numbers = camera ? camera.numbers() : { fps: 0, mbps: 0, age: -1 };
 		arrived = numbers.age < 0 ? 0 : time - numbers.age;
 		live = kept && time - movedAt < STALE_MS && time - arrived < STALE_MS;
@@ -451,6 +499,7 @@
 		if (camera) camera.close();
 		player.stop();
 		['panel', 'label', 'help', 'settings', 'edges', 'dim'].forEach(function (id) { show(id, false); }); // nothing may look live from here on
+		jot('closed'); saveNotes(true);
 		text($('message'), 'Closing ...'); show('cover', true); $('anchor').focus();
 		if (onTv) try { plugin.setOnScreenSaver(); } catch (e) {}
 		function leave() { flip(false); if (widget) widget.sendReturnEvent(); }
@@ -464,18 +513,41 @@
 		try { plugin.setOffScreenSaver(); } catch (e) {}
 		giveKeys(); setTimeout(giveKeys, 2000); // what is asked before the TV has really shown the app may be ignored
 	}
+	// An app that the TV starts at power-on is not closed but hidden, and shown again later: the same page goes on. Hidden, it must not keep the camera and the
+	// TV's player busy behind other apps. A short time without the screen, for example behind one of the TV's menus, does not stop the picture.
+	function hidden() { away = true; jot('onHide'); flip(false); clearTimeout(hideTimer); if (!closed) hideTimer = setTimeout(sleep, HIDDEN_MS); }
+	function sleep() {
+		if (closed || asleep) return;
+		jot('hidden for 5 s: stopped'); asleep = true; kept = false; live = false; start(); player.stop(); // start() only closes the camera now
+		saveNotes(true);
+		show('dim', false); show('label', false); text($('message'), 'Paused while hidden'); show('cover', true);
+		try { plugin.setOnScreenSaver(); } catch (e) {}
+	}
+	function shown() {
+		jot('onShow. TV source ' + source()); away = false; if (unseen) shownAt = clock(); unseen = 0;
+		clearTimeout(hideTimer);
+		if (closed) return window.location.reload(); // it was left with RETURN or EXIT: begin again
+		if (asleep) { asleep = false; tries = 0; restart(); }
+		begin();
+	}
 	function giveKeys() { // The TV handles these keys, and shows its own volume bar. Samsung's guide: "How to use the Volume OSD provided by Samsung?"
 		if (closed) return;
 		try { plugin.SetBannerState(1); } catch (e) {}
 		FOR_TV.forEach(function (name) { if (K[name] !== undefined) try { plugin.unregistKey(K[name]); } catch (e) {} });
 	}
 	video = document.createElement('video'); video.id = 'video'; video.width = 1920; video.height = 1080; $('place').appendChild(video);
-	player = new Player(video, { moved: moved, failed: failed });
+	player = new Player(video, { moved: moved, failed: failed, log: jot });
+	if (onTv) 'loadstart loadedmetadata loadeddata canplay canplaythrough play playing pause waiting stalled suspend emptied error ended resize seeking seeked abort'.split(' ').forEach(function (name) { video.addEventListener(name, function () { videoSays(name); }, false); });
+	jot('app starts. ' + playerState());
 	recall();
 	(function () { var file = readAddress(); address = file.address; fileTrouble = file.trouble && ADDRESS_FILE + ': ' + file.trouble; }());
-	if (widget) { window.onShow = begin; window.onHide = function () { flip(false); }; widget.sendReadyEvent(); }
+	if (widget) { window.onShow = shown; window.onHide = hidden; widget.sendReadyEvent(); }
+	// At power-on the TV loads the app hidden, over live TV, and shows it about 4 s later. Only then does the TV's source change to the one for apps (35 becomes
+	// 43). A player that starts before that may get stuck: sound levels, but no picture. So the camera is opened when the app is shown.
+	if (onTv && page() === 'hidden') { asleep = true; unseen = clock() || 1; text($('message'), 'Waiting for the TV to show the app ...'); show('cover', true); jot('hidden: waiting'); }
 	begin(); start(); tick(); hint('Help: RED or F1');
 	setInterval(function () {
+		if (unseen && !closed && (page() !== 'hidden' || clock() - unseen > UNSEEN_MS)) { jot('no onShow'); shown(); }
 		if (live && player.playing) camera.late(player.ahead() * 1000); // skips to the present if the player's reserve has grown
 		tick((half = !half));
 	}, 500);

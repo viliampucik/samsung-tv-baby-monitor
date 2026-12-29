@@ -9,12 +9,12 @@
 	<BigListIcon itemtype="string">icon/95x78.png</BigListIcon>
 	<category itemtype="string">lifestyle</category>
 	<autoUpdate itemtype="boolean">n</autoUpdate>
-	<ver itemtype="string">0.4.0</ver>
+	<ver itemtype="string">0.6.0</ver>
 	<mgrver itemtype="string"/>
 	<fullwidget itemtype="boolean">y</fullwidget>
 	<type itemtype="string">user</type>
 	<srcctl itemtype="boolean">y</srcctl>
-	<ticker itemtype="boolean">n</ticker>
+	<ticker itemtype="boolean">y</ticker>
 	<childlock itemtype="boolean">n</childlock>
 	<videomute itemtype="boolean">n</videomute>
 	<dcont itemtype="boolean">y</dcont>

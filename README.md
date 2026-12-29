@@ -9,6 +9,7 @@ Shows a [Thingino](https://thingino.com) camera live on Samsung Smart Hub TVs fr
 - **Lost connection:** the last picture stays, dimmed, with its age. The app reconnects by itself.
 - **Camera movement,** if the camera has motors.
 - **TV remote or USB keyboard.**
+- **Starts with the TV,** if you want.
 
 | | |
 |---|---|
@@ -43,6 +44,10 @@ With root SSH, you can also write the address from the computer. Open the app on
 ssh root@192.168.1.30 'cat > /mtd_down/common/BabyMonitor/camera.txt' < address.txt
 ```
 
+## Start with the TV
+
+In Smart Hub's app settings, choose **Baby Monitor** under **Auto Ticker**. The app then opens whenever the TV turns on. Press Return to watch TV. To stop this, turn Auto Ticker off.
+
 ## Keys
 
 | Remote | USB keyboard | |
@@ -75,6 +80,7 @@ Afterwards, unplug the TV for a minute, because it keeps opened apps in memory.
 
 - **Remove:** in Apps, hold OK on Baby Monitor and choose **Delete**.
 - **The app is missing after the sync:** the script prints a line for every request from the TV. No lines: check the server IP and the computer's firewall.
+- **The TV refuses the app in the sync:** some European TVs reportedly don't accept apps that can start with the TV. In `app/config.xml`, change `<ticker>` from `y` to `n` and sync again. The app then can't start by itself.
 
 ## How it works
 
