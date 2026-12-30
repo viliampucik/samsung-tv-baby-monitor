@@ -10,6 +10,7 @@
 	var UNSEEN_MS = 15000;                                  // started hidden and never shown: begin anyway
 	var HIDDEN_MS = 5000;                                   // hidden by the TV for this long: stop the camera
 	var NOTHING_MS = 7000, SLOWLY_MS = 20000, QUICK = 3;    // video arrives for this long and nothing moves (normal are 2 to 4 s): a new player, after the third one more slowly
+	var STUCK_MS = 12000;                                   // the same once there has been a picture. It is lost with the player, so wait longer
 	var TIP_MS = 5000, HELP_MS = 30000, CAMERA_MS = 10000, PEEK_MS = 3000;
 	var PLACES = ['bottom', 'bottom left', 'top left', 'top', 'top right', 'bottom right'], // clockwise, the way RIGHT goes
 		 LONG = [10, 30, 60], SHORT = [5, 10, 20]; // minutes
@@ -31,10 +32,12 @@
 	function add(parent, tag, name, value) { var e = document.createElement(tag); if (name) e.className = name; if (value !== undefined) e.appendChild(document.createTextNode(value)); parent.appendChild(e); return e; }
 
 	// ---- what the app remembers: two small text files in its own folder. In a browser on the computer: its own storage ----
+	var unread = false;                                     // the last read failed: the file may well hold something
 	function read(name) { // '' if there is no such file: for a missing file the TV gives either nothing or an empty text
 		var files, handle, value = '';
+		unread = false;
 		if (!onTv) try { return localStorage.getItem(name) || ''; } catch (e) { return ''; }
-		try { files = new FileSystem(); handle = files.openCommonFile(FOLDER + '/' + name, 'r'); if (handle) { value = handle.readAll(); files.closeCommonFile(handle); } } catch (e2) {}
+		try { files = new FileSystem(); handle = files.openCommonFile(FOLDER + '/' + name, 'r'); if (handle) { value = handle.readAll(); files.closeCommonFile(handle); } } catch (e2) { unread = true; }
 		return value ? String(value) : '';
 	}
 	function write(name, value) { // true only if the file really holds it afterwards
@@ -59,7 +62,7 @@
 	function rememberNow() {
 		var value = JSON.stringify(saved);
 		clearTimeout(saveTimer); saveTimer = null;
-		if (value !== savedText) { savedText = value; write(SETTINGS_FILE, value); }
+		if (value !== savedText && write(SETTINGS_FILE, value)) savedText = value;
 	}
 	function recall() {
 		var old = null;
@@ -70,11 +73,19 @@
 		savedText = JSON.stringify(saved);
 	}
 	function readAddress() { // { address, trouble }: never throws, whatever is in the file
-		var value = read(ADDRESS_FILE);
+		var value = read(ADDRESS_FILE) || read(ADDRESS_FILE); // twice: an address that is there must not be taken for missing, since the next line would delete it
+		noFile = false;
+		if (unread) return { address: '', typed: '', trouble: 'it could not be read' };
 		noFile = value === '' && !write(ADDRESS_FILE, '\n'); // make it, empty but for a line end: whoever fills it over SSH needs no thought about folders, owners and permissions
 		value = value.replace(/^\uFEFF/, '');
 		if (!/\S/.test(value)) return { address: '', typed: '', trouble: '' };
 		try { return { address: Camera.understand(value), typed: value.replace(/\s+/g, ''), trouble: '' }; } catch (e) { return { address: '', typed: value.replace(/\s+/g, '').slice(0, 1000), trouble: e.message }; }
+	}
+
+	function findAddress() {
+		var file = readAddress();
+		address = file.address; fileTrouble = file.trouble && ADDRESS_FILE + ': ' + file.trouble;
+		if (unread) setTimeout(function () { if (closed || address) return; findAddress(); if (address) restart(); }, 5000);
 	}
 
 	// ---- the video ----
@@ -92,7 +103,7 @@
 	// ---- the start log ----
 	// How the app started: when the TV showed it, when the stream and the picture came. It stays in memory, and goes to a small file only if the start went wrong: a
 	// good start writes nothing to the TV's flash. Never the camera's address: it holds a token.
-	var LOG_FILE = 'start-log.txt', VERSION = '0.6.1', LATE_MS = 25000; // no picture for this long after the TV has shown the app: that is a fault too
+	var LOG_FILE = 'start-log.txt', VERSION = '0.6.3', LATE_MS = 25000; // no picture for this long after the TV has shown the app: that is a fault too
 	var faulty = false, pictured = false, away = false, shownAt = clock(); // pictured: there has been a picture since the app started. away: the TV is hiding the app or switching off
 	var notes = [], seen = {}, notesDue = false, wroteAt = -5000, writes = 0, earlier = null, lastSource = null, lastTrouble = '', appAt = clock(), appDate = String(new Date());
 	function jot(value) {
@@ -141,13 +152,15 @@
 	function badAddress() { return !!fileTrouble || !!camera && /^(unset|refused|path|novideo)$/.test(camera.trouble); } // waiting will not help: offer the address screen
 	function reason() { return (fileTrouble || Camera.TROUBLE[camera && camera.trouble || 'silent']).replace(/\.$/, ''); }
 	function tick(quick) { // quick: every second time the panel is not drawn again
-		var time = clock(), numbers, arrived, word, wait;
+		var time = clock(), numbers, arrived, word, wait, allowed;
 		if (closed || asleep) return;
 		if (restartAt && time >= restartAt) start();
-		if (onTv && !kept && arrivesAt && time - arrivesAt > (tries > QUICK ? SLOWLY_MS : NOTHING_MS)) again();
 		if (onTv && quick !== true) { if (!kept) watchSource(); saveNotes(); }
 		numbers = camera ? camera.numbers() : { fps: 0, mbps: 0, age: -1 };
 		arrived = numbers.age < 0 ? 0 : time - numbers.age;
+		if (kept) arrivesAt = time - movedAt > STALE_MS && numbers.age >= 0 && numbers.age < STALE_MS ? arrivesAt || time : 0;
+		allowed = kept ? STUCK_MS : tries > QUICK ? SLOWLY_MS : NOTHING_MS;
+		if (onTv && arrivesAt && time - arrivesAt > allowed) return again();
 		live = kept && time - movedAt < STALE_MS && time - arrived < STALE_MS;
 		if (live) { goodAt = Math.min(movedAt, arrived); stale = 0; } else stale = kept ? time - goodAt : 0;
 		if (live && camera) { wait = player.ahead() * 1000 + camera.lag(); behind = wait > (behind ? NOT_BEHIND_MS : BEHIND_MS) ? wait : 0; } else behind = 0;
@@ -163,11 +176,11 @@
 		if (quick !== true) paint(numbers);
 	}
 	function label(time) { // one line at the top: the age of an old picture, or else a hint for a few seconds
-		var old = kept && !live, bad = old && stale >= BAD_MS, on = !settings && mode !== 'help' && (old || time < tipUntil);
+		var old = kept && !live, late = behind && saved.hidden, bad = old && stale >= BAD_MS, on = !settings && mode !== 'help' && (old || late || time < tipUntil); // late: otherwise the panel says it
 		show('label', on);
 		if (!on) return;
-		$('label').className = bad ? 'bad' : old ? '' : 'tip';
-		text($('label').firstChild, !old ? tip : 'Not live: picture is ' + age(stale) + ' old' + (bad ? '. ' + reason() + (badAddress() ? '. Press OK or Enter' : '') : ''));
+		$('label').className = bad ? 'bad' : old || late ? '' : 'tip';
+		text($('label').firstChild, late && !old ? 'Picture is ' + Math.round(behind / 1000) + ' s behind' : !old ? tip : 'Not live: picture is ' + age(stale) + ' old' + (bad ? '. ' + reason() + (badAddress() ? '. Press OK or Enter' : '') : ''));
 	}
 	function hint(value, ms) { tip = value; tipUntil = clock() + (ms || TIP_MS); label(clock()); }
 
@@ -383,7 +396,10 @@
 		return true;
 	}
 	function step(by) { var at = Math.max(0, Math.min(field.value.length, field.selectionStart + by)); field.selectionStart = field.selectionEnd = at; }
-	function edited() { if (settings.anyway) { settings.anyway = false; settings.col = 0; drawKeys(); } } // it was offered for what stood there before
+	function edited() { // what was tested or offered was what stood there before
+		if (settings.stop) { settings.stop(); settings.stop = null; note(''); }
+		if (settings.anyway) { settings.anyway = false; settings.col = 0; drawKeys(); }
+	}
 	function press() {
 		var key = rows()[settings.row][settings.col];
 		if (key === 'Shift') settings.shift = !settings.shift;
@@ -544,7 +560,7 @@
 	if (onTv) 'loadstart loadedmetadata loadeddata canplay canplaythrough play playing pause waiting stalled suspend emptied error ended resize seeking seeked abort'.split(' ').forEach(function (name) { video.addEventListener(name, function () { videoSays(name); }, false); });
 	jot('app starts. ' + playerState());
 	recall();
-	(function () { var file = readAddress(); address = file.address; fileTrouble = file.trouble && ADDRESS_FILE + ': ' + file.trouble; }());
+	findAddress();
 	if (widget) { window.onShow = shown; window.onHide = hidden; widget.sendReadyEvent(); }
 	// At power-on the TV loads the app hidden, over live TV, and shows it about 4 s later. Only then does the TV's source change to the one for apps (35 becomes
 	// 43). A player that starts before that may get stuck: sound levels, but no picture. So the camera is opened when the app is shown.

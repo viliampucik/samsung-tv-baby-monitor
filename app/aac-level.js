@@ -146,5 +146,27 @@ exports.level = function (frame, rate) {
 };
 // A silent mono frame: one channel without any bands, then the end mark
 exports.SILENCE = new Uint8Array([0, 0, 0, 7]);
+// The same frame, made longer with filler, which decoders leave out. A frame that is long enough or does not end as expected stays as it is.
+exports.pad = function (frame, size) {
+	var last = frame.length - 1, bit = 0, at, room, count, out, i;
+	while (last >= 0 && !frame[last]) last--;
+	if (last < 0) return frame;
+	while (!(frame[last] >> bit & 1)) bit++;
+	at = last * 8 + 5 - bit; // the end mark, three set bits, begins here
+	room = size * 8 - at - 3;
+	if (at < 0 || room < 7) return frame;
+	for (i = 0; i < 3; i++) if (!(frame[at + i >> 3] >> 7 - (at + i & 7) & 1)) return frame;
+	out = new Uint8Array(size);
+	out.set(frame.subarray(0, (at >> 3) + 1)); out[at >> 3] &= 0xff00 >> (at & 7);
+	function put(value, n) { while (n--) { if (value >> n & 1) out[at >> 3] |= 128 >> (at & 7); at++; } }
+	while (room >= 7) {
+		put(6, 3);
+		if (room >= 135) { count = Math.min(269, room - 15 >> 3); put(15, 4); put(count - 14, 8); room -= 15 + count * 8; }
+		else { count = Math.min(14, room - 7 >> 3); put(count, 4); room -= 7 + count * 8; }
+		for (i = 0; i < count; i++) put(i ? 0xa5 : 0, 8);
+	}
+	put(7, 3);
+	return out;
+};
 return exports;
 }());

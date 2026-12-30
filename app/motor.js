@@ -9,7 +9,7 @@ var Motor = (function () {
 		return host && token ? 'http://' + host[1] + Motor.port + '/x/json-motor.cgi?' + query + '&token=' + token[1] : null;
 	}
 	// on: ends({ left, right, up, down }) which ways are at their end, failed(text)
-	function Motor(address, on) { this.address = address; this.on = on; this.busy = false; this.sentAt = -1e9; this.at = null; this.ends = {}; this.closed = false; this.way = null; this.timer = null; this.read(); }
+	function Motor(address, on) { this.address = address; this.on = on; this.busy = false; this.sentAt = -1e9; this.at = null; this.ends = {}; this.closed = false; this.way = null; this.mixed = false; this.timer = null; this.read(); }
 	var P = Motor.prototype;
 	P.ask = function (query, done) {
 		var me = this, x = new XMLHttpRequest(), target = url(this.address, query), timer;
@@ -26,14 +26,14 @@ var Motor = (function () {
 			if (isNaN(now.x) || isNaN(now.y)) return;
 			if (me.busy || Camera.clock() - me.sentAt < REST_MS) return; // moving again already
 			me.ends = {};
-			if (way && before && now.x === before.x && now.y === before.y) me.ends[way] = true;
-			me.at = now; me.on.ends(me.ends);
+			if (way && !me.mixed && before && now.x === before.x && now.y === before.y) me.ends[way] = true;
+			me.at = now; me.way = null; me.mixed = false; me.on.ends(me.ends);
 		});
 	};
 	P.move = function (way) { // 'left', 'right', 'up' or 'down'. Returns whether it was sent
 		var me = this, time = Camera.clock(), x = way === 'left' ? -ACROSS : way === 'right' ? ACROSS : 0, y = way === 'down' ? -UP_DOWN : way === 'up' ? UP_DOWN : 0;
 		if (this.closed || this.busy || time - this.sentAt < EVERY_MS) return false;
-		this.busy = true; this.sentAt = time; this.way = way;
+		this.busy = true; this.sentAt = time; if (this.way && this.way !== way) this.mixed = true; this.way = way; // mixed: there and back is no end
 		clearTimeout(this.timer);
 		this.ask('d=g&x=' + x + '&y=' + y, function (status) {
 			me.busy = false;

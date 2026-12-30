@@ -1,4 +1,4 @@
-// Reads the camera's live mp4 stream in the page, and writes it again as small mp4 pieces for the TV's player (see player.js).
+// Reads the camera's live mp4 stream, in the background thread or in the page (see thread.js), and writes it again as small mp4 pieces for the TV's player (see player.js).
 // On the way it measures the sound, replaces sound below the user's line with silence, and corrects the picture's clock.
 // ES5 only: the TV's browser engine dates from about 2013. Needs aac-level.js. All media times are in 1/90000 s.
 var Camera = (function () {
@@ -15,6 +15,11 @@ var Camera = (function () {
 	// WIDE: let the engine put two bytes into each letter (as UTF-16) instead of one. That halves the work of reading and the memory. The TV's engine
 	// passes every pair on as it is. Today's browsers replace some, so they get one byte per letter, and so does an engine where it turns out not to work.
 	var wide = !!window.WebKitMediaSource && !window.MediaSource, proven = false;
+	// The TV's player keeps 2 MB of the sound it has played, in an index with an entry for every frame marked as complete. Once that is full, it walks through
+	// the whole index for every old frame it deletes. Silence of 4 bytes a frame made the index endless, and the first real sound after it, which needs the room
+	// of 60 silent frames, stopped the page for 20 to 40 s. So there every frame gets this size (the most that is allowed for mono), and only the first one of a
+	// piece is marked. Measured on the TV with 2 MB full: 0.02 s at most.
+	var SOUND_BYTES = 768;
 	var SAME = 3;                          // so many equal frames in a row prove that two connections are at the same place
 
 	function clock() { // ms that only go forwards. The TV's date starts in 1970 and may jump
@@ -150,7 +155,7 @@ var Camera = (function () {
 			return box.apply(null, ['moof', box('mfhd', n32(0), n32(pieces))].concat(trafs));
 		}
 		// The TV's player refuses a piece that does not begin with a complete picture (it checks only this mark). The camera sends one every 4 s, too seldom.
-		// So the first picture of every piece is marked as complete there. The decoder still gets every picture in order.
+		// So the first picture of every piece is marked as complete there. The decoder still gets every picture in order. Sound: see SOUND_BYTES.
 		lists.forEach(function (one) { places.push(at); one.frames.forEach(function (f) { data.push(f.data); at += f.data.length; }); });
 		pieces++;
 		moof = build(build(0).length + 8);
@@ -193,7 +198,7 @@ var Camera = (function () {
 	Link.prototype.fail = function (trouble, detail) {
 		if (this.over) return;
 		this.close();
-		if (this.wide && !proven && /^(novideo|silent)$/.test(trouble)) { wide = false; this.again = true; } // perhaps only because of WIDE: try once more without it
+		if (this.wide && !proven && (trouble === 'novideo' || trouble === 'silent' && this.bytes)) { wide = false; this.again = true; } // perhaps only because of WIDE: try once more without it
 		this.events.fail(trouble, detail || '');
 	};
 	Link.prototype.look = function () { // take what has arrived since the last time
@@ -260,7 +265,7 @@ var Camera = (function () {
 	}
 	var TROUBLE = {
 		unset: 'No camera address has been set', unreachable: 'The camera cannot be reached', refused: 'The camera refused the token', path: 'The camera has no video at this address',
-		novideo: 'There is no video at this address', silent: 'No picture from the camera', ended: 'The camera ended the video'
+		novideo: 'There is no video at this address', silent: 'No picture from the camera', nosound: 'No sound from the camera', ended: 'The camera ended the video'
 	};
 	function test(address, done) { // done(null) once a picture arrives, or done(trouble). Returns a function that stops the test
 		var over = false, link, timer, events;
@@ -277,11 +282,11 @@ var Camera = (function () {
 		var me = this;
 		me.address = address; me.gate = gate; me.on = on; me.together = !!(options && options.together); // together: picture and sound in one piece
 		me.link = null; me.next = null; me.closed = false;
-		me.trouble = ''; me.detail = ''; me.lastPicture = -1; me.lostAt = -1; me.retryAt = 0; me.failed = 0;
-		me.joined = 0; me.jumped = 0; me.renewed = 0; me.pictures = 0; me.filler = 0; me.dropped = 0; // counters, for tests
+		me.trouble = ''; me.detail = ''; me.lastPicture = -1; me.lastSound = -1; me.retryAt = 0; me.failed = 0;
+		me.joined = 0; me.jumped = 0; me.pictures = 0; me.filler = 0; me.dropped = 0; // counters, for tests
 		me.tracks = null; me.last = { video: [], audio: [] }; me.end = 0;
 		me.openUntil = -1; me.playing = true; me.recent = []; me.keyGap = 0; me.gaps = [];
-		me.out = { skip: 0, from: -1, until: -1, cut: 0, lastKey: -1, gap: 0, held: null, nextSound: null, video: [], audio: [], videoStart: 0, audioStart: 0, sent: 0 };
+		me.out = { skip: 0, from: -1, until: -1, cut: 0, lastKey: -1, gap: 0, held: null, nextSound: null, video: [], audio: [], videoStart: 0, audioStart: 0 };
 		me.goal = GOAL_MS; me.raised = clock(); me.rest = 0; me.skipped = -1e9; me.smooth = null; me.skips = 0;
 		me.timer = setInterval(function () { me.watch(); }, READ_MS);
 		me.connect();
@@ -324,17 +329,21 @@ var Camera = (function () {
 		if (this.link) { this.link.close(); this.link = null; }
 		this.trouble = 'ended'; this.retryAt = clock() + ms;
 	};
+	function hasSound(tracks) { for (var id in tracks) if (tracks[id].audio) return true; return false; }
 	P.watch = function () {
 		var time = clock(), link = this.link, most;
 		if (this.closed) return;
 		if (!link) { if (this.address && time >= this.retryAt) this.connect(); return; }
 		if (time - Math.max(this.lastPicture, link.began) > (link.answered && this.lastPicture > link.began ? SILENT_MS : FIRST_MS)) return link.fail(link.answered ? 'silent' : 'unreachable');
+		// Without its sound the player stops the picture too. A new connection may bring the sound back
+		if (hasSound(link.tracks) && time - Math.max(this.lastSound, link.began) > FIRST_MS) return link.fail('nosound');
 		if (this.next && time - this.next.began > JOIN_MS) {
 			if (!this.next.waiting.length) { this.next.close(); this.next = null; this.renewAt = time + 3000; this.log('renewing took too long'); }
 			else { link.close(); link = this.next; this.next = null; this.changeOver(link); return; }
 		}
 		if (this.lag() > LAG_MS) { this.log('the network fell ' + Math.round(this.lag() / 1000) + ' s behind, connecting again'); link.close(); this.link = null; if (this.next) { this.next.close(); this.next = null; } this.retryAt = 0; return; }
 		most = link.wide ? 2 : 1;
+		if (!this.next && link.bytes > 4 * most * RENEW_BYTES) return link.fail('ended', 'it could not be renewed'); // rather a short break than no memory left
 		if (!this.next && link.bytes > most * RENEW_BYTES && (time - link.began > most * RENEW_MS || link.bytes > 2 * most * RENEW_BYTES) && !link.early && time >= (this.renewAt || 0)) this.next = this.open();
 	};
 	// Two connections show the same frames, byte for byte, but with different times. Find the last frames of the old one in the new one.
@@ -364,10 +373,11 @@ var Camera = (function () {
 		w.forEach(function (one, n) { if (n > (one[0].video ? picture : sound)) me.take(next, one[0], one[1], one[2]); });
 		this.flush();
 	};
-	P.changeOver = function (next) { // no common frames: go on with the first complete picture of the new one
-		var me = this, w = next.waiting;
+	P.changeOver = function (next) { // no common frames: go on with the newest complete picture of the new one, since the older ones have been shown already
+		var me = this, w = next.waiting, from = w.length - 1;
+		while (from > 0 && !(w[from][0].video && w[from][1].key)) from--;
 		this.link = next; this.jumped++; this.best = null; this.offset = null; next.waiting = [];
-		w.forEach(function (one) { if (me.link === next) me.take(next, one[0], one[1], one[2]); });
+		w.slice(from).forEach(function (one) { if (me.link === next) me.take(next, one[0], one[1], one[2]); });
 		this.flush();
 	};
 	function ticks(w) { return w[1].time * 90000 / w[0].scale; }
@@ -433,13 +443,15 @@ var Camera = (function () {
 		behind = arrived - time / 90;
 		if (this.best === null || behind < this.best) this.best = behind; else this.best += (arrived - this.arrived) * 0.01;
 		this.arrived = arrived; this.behind = Math.max(0, behind - this.best);
-		if (this.trouble) { this.trouble = this.detail = ''; this.log('live again'); }
+		if (this.trouble && (this.trouble !== 'nosound' || !hasSound(this.tracks))) this.fine();
 		this.send(true, track, time, data, s.key);
 	};
+	P.fine = function () { this.trouble = this.detail = ''; this.log('live again'); };
 	P.lag = function () { return this.best === null || !this.link ? 0 : this.behind || 0; };
 	P.sound = function (track, time, s, data) {
 		var level = Aac.level(data, track.rate), now = clock();
 		remember(this.last.audio, time, data);
+		this.lastSound = now; if (this.trouble === 'nosound') this.fine();
 		this.count(time, s, false);
 		this.end = Math.max(this.end, time + 1024 * 90000 / track.scale);
 		if (level !== null) {
@@ -476,7 +488,6 @@ var Camera = (function () {
 				o.held.length = start - o.held.start; o.video.push(o.held);
 			}
 			o.held = { data: data, key: key, start: start };
-			o.sent = start / track.scale;
 		} else {
 			if (o.from >= 0 ? time >= o.from : time < o.until) return;
 			start = (time - o.cut) * track.scale / 90000;
@@ -484,10 +495,15 @@ var Camera = (function () {
 			difference = start - o.nextSound;
 			if (difference <= -1024) { this.dropped++; return; }
 			if (!o.audio.length) o.audioStart = o.nextSound;
-			while (difference >= 1024 && track.channels === 1) { o.audio.push({ data: Aac.SILENCE, length: 1024, key: true }); o.nextSound += 1024; difference -= 1024; this.filler++; }
-			o.audio.push({ data: data, length: 1024, key: true }); o.nextSound += 1024;
+			while (difference >= 1024 && track.channels === 1) { o.audio.push(soundOf(track, Aac.SILENCE)); o.nextSound += 1024; difference -= 1024; this.filler++; }
+			o.audio.push(soundOf(track, data)); o.nextSound += 1024;
 		}
 	};
+	var silence = null; // the padded one, made once
+	function soundOf(track, data) { // see SOUND_BYTES
+		if (Camera.mark && track.channels === 1) data = data !== Aac.SILENCE ? Aac.pad(data, SOUND_BYTES) : silence = silence || Aac.pad(data, SOUND_BYTES);
+		return { data: data, length: 1024, key: !Camera.mark };
+	}
 	P.flush = function () { // hand over what has collected
 		var o = this.out, me = this, lists = [], i;
 		if (!this.list) return;

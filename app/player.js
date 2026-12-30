@@ -8,7 +8,7 @@ var Player = (function () {
 	// on: moved() when the picture goes on, failed(reason) when it has to be opened again, log(text)
 	function Player(video, on, options) {
 		var me = this;
-		me.video = video; me.on = on; me.options = options || {}; me.buffers = {}; me.open = false; me.closed = true; me.playing = false; me.position = -1; me.movedAt = 0; me.stalls = 0; me.pieces = 0;
+		me.video = video; me.on = on; me.options = options || {}; me.buffers = {}; me.open = false; me.closed = true; me.playing = false; me.position = -1; me.from = 0; me.movedAt = 0; me.stalls = 0; me.pieces = 0;
 		me.reserve = me.options.reserve || RESERVE;
 		video.addEventListener('error', function () { if (!me.closed) me.fail('error ' + (video.error ? video.error.code : '')); }, false);
 		me.timer = setInterval(function () { me.look(); }, 250);
@@ -70,11 +70,15 @@ var Player = (function () {
 		var v = this.video, at, ahead, list, kind, me = this, promise;
 		if (this.closed || !this.open) return;
 		at = v.currentTime; ahead = this.ahead();
-		if (at !== this.position && this.playing) { if (this.position >= 0) { this.movedAt = Camera.clock(); this.on.moved(at); } this.position = at; }
+		if (at !== this.position && this.playing) {
+			if (this.position >= 0 && at > this.from + 0.05) { this.movedAt = Camera.clock(); this.on.moved(at); } // our own small jump at the start is no moving picture
+			this.position = at;
+		}
 		if (!this.playing) {
 			if (ahead < this.reserve) return;
 			list = v.buffered;
-			if (at < list.start(0)) try { v.currentTime = list.start(0) + 0.01; } catch (e) {}
+			this.from = at;
+			if (at < list.start(0)) { this.from = list.start(0) + 0.01; try { v.currentTime = this.from; } catch (e) {} }
 			this.playing = true; this.position = at;
 			promise = v.play();
 			if (promise && promise.then) promise.then(null, function (e) { me.log('play refused: ' + e.name); if (e.name === 'NotAllowedError' && !v.muted) { v.muted = true; me.playing = false; } else if (e.name !== 'AbortError') me.playing = false; });
